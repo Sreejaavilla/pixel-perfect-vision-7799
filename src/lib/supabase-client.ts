@@ -1,17 +1,21 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { isPlaceholderValue, normalizeSupabaseUrl } from "./supabase-url";
 
-const supabaseUrl = normalizeSupabaseUrl(import.meta.env["VITE_SUPABASE_URL"]);
+const supabaseUrl =
+  import.meta.env["VITE_SUPABASE_URL"] || "https://iqhskbtavksjxrvyyriz.supabase.co";
 
-// Modern publishable key (sb_publishable_...) or the legacy anon key.
+// Supports modern publishable key (sb_publishable_...) with backward compatibility for legacy anon key
 const supabasePublishableKey =
   import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ||
   import.meta.env["VITE_SUPABASE_ANON_KEY"] ||
   "";
 
-export const isSupabaseConfigured = Boolean(
-  supabaseUrl && !isPlaceholderValue(supabaseUrl) && !isPlaceholderValue(supabasePublishableKey),
-);
+const isPlaceholderKey =
+  !supabasePublishableKey ||
+  supabasePublishableKey === "your-supabase-anon-key-placeholder" ||
+  supabasePublishableKey === "your-supabase-publishable-key-placeholder" ||
+  supabasePublishableKey.includes("placeholder");
+
+export const isSupabaseConfigured = Boolean(supabaseUrl && !isPlaceholderKey);
 
 let clientInstance: SupabaseClient | null = null;
 

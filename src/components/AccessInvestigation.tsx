@@ -1,4 +1,5 @@
 import { useMemo, useState, type ComponentType } from "react";
+import { describeSubmission, needsChars } from "../lib/stage-result";
 import {
   KeyRound,
   Search,
@@ -21,8 +22,22 @@ import {
   ACCESS_EVIDENCE,
 } from "../lib/stage2-evidence";
 import { submitStageServerFn } from "../api/submissions";
+import {
+  ContinueButton,
+  MissingRequirements,
+  StageResultPanel,
+  type StageCompleteHandler,
+  type StageResult,
+} from "./StageResultPanel";
 
 type Icon = ComponentType<{ className?: string }>;
+
+const STAGE2_FINDINGS = [
+  "Mira Vance's Config v17 change gave her own account read access to the vault, and the roadmap was retrieved under her identity during the 09:41 SSH session.",
+  "The svc-exportbridge credentials were stolen and replayed from outside NovaCorp, so the access only looks automated but was driven by an external attacker.",
+  "svc-exportbridge accessed the roadmap via a legitimate automated STS token and overprivileged inherited permissions triggered by Config v17; external delivery and human motive remain unestablished.",
+  "The authorization engine denied the request; the alert fired on a blocked read and the roadmap was never retrieved from the vault.",
+];
 
 const CATEGORY_COLORS: Record<AccessCategory, string> = {
   IAM: "border-indigo-500/40 text-indigo-400 bg-indigo-500/10",
@@ -36,10 +51,12 @@ export function AccessInvestigation({
   done,
   authToken,
   onComplete,
+  onContinue,
 }: {
   done: boolean;
   authToken?: string | undefined;
-  onComplete: () => void;
+  onComplete: StageCompleteHandler;
+  onContinue: () => void;
 }) {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<(typeof ACCESS_CATEGORIES)[number]>("ALL");
@@ -56,7 +73,9 @@ export function AccessInvestigation({
   const [nextEvidence, setNextEvidence] = useState("");
   const [reasoning, setReasoning] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [submissionMessage, setSubmissionMessage] = useState("");
+  const [result, setResult] = useState<StageResult | null>(null);
 
   const selectedRecord =
     ACCESS_EVIDENCE.find((record) => record.id === selectedId) ?? ACCESS_EVIDENCE[0]!;
@@ -118,14 +137,28 @@ export function AccessInvestigation({
     setReasoning("");
     setSubmitted(false);
     setSubmissionMessage("");
+    setResult(null);
+  };
+
+  const timelineAsEvidence = () => {
+    const merged = [
+      ...new Set([
+        ...evidenceIds
+          .split(/[\s,;]+/)
+          .map((id) => id.trim().toUpperCase())
+          .filter(Boolean),
+        ...timelineIds,
+      ]),
+    ];
+    setEvidenceIds(merged.join(", "));
   };
 
   const submitReport = async () => {
-    if (!reportComplete) return;
-    setSubmitted(false);
+    if (!reportComplete || submitting) return;
+    setSubmitting(true);
     setSubmissionMessage("");
     try {
-      const result = await submitStageServerFn({
+      const response = await submitStageServerFn({
         data: {
           stageId: 2,
           authToken,
@@ -136,112 +169,21 @@ export function AccessInvestigation({
             establishedVsUnknown,
             alternative,
             nextEvidence,
+            reasoning,
           },
         },
       });
-      setSubmissionMessage(
-        !result.success
-          ? result.remarks
-          : result.persistedToSupabase
-            ? `Verified and saved (${result.score}/100).`
-            : `Verified (${result.score}/100). Sign in and configure Supabase to save progress.`,
-      );
-      setSubmitted(result.success && result.passed);
+      setResult(response);
+      setSubmissionMessage(describeSubmission(response));
+      const passed = response.success && response.passed;
+      setSubmitted(passed);
+      if (passed) onComplete(response.completedStages);
     } catch {
-      setSubmissionMessage("Server verification failed. Please retry your submission.");
+      setSubmissionMessage("The server could not check your report. Please try again.");
+    } finally {
+      setSubmitting(false);
     }
   };
-
-  // Comprehensive multi-factor evaluation scoring
-  const evaluation = useMemo(() => {
-    const submittedIds = [
-      ...new Set(
-        evidenceIds
-          .toUpperCase()
-          .split(/[\s,;]+/)
-          .map((item) => item.trim())
-          .filter(Boolean),
-      ),
-    ];
-
-    const keySupportedIds = [
-      "IAM-POL-201",
-      "CFG-AUD-202",
-      "CFG-DEP-203",
-      "ACL-CHK-206",
-      "STS-ISS-208",
-      "SCH-LOG-209",
-      "WKR-CFG-210",
-      "API-VAL-211",
-      "AUTH-EVAL-212",
-      "OBJ-RET-213",
-      "KEY-ROT-215",
-    ];
-
-    const distractionIds = ["AUTH-LOG-204", "DOC-WEB-205", "SEC-ALR-207"];
-
-    const matchedKeyIds = submittedIds.filter((id) => keySupportedIds.includes(id));
-    const matchedDistractions = submittedIds.filter((id) => distractionIds.includes(id));
-
-    // 1. Evidence relevance & correlation coverage (up to 30 pts)
-    const evidenceScore = Math.min(30, matchedKeyIds.length * 5);
-
-    // 2. Distraction discernment (up to 10 pts)
-    const distractionScore =
-      matchedDistractions.length === 0 ? 10 : matchedDistractions.length === 1 ? 5 : 0;
-
-    // 3. Primary Finding Defensibility (up to 15 pts)
-    const optimalFindingString =
-      "svc-exportbridge accessed the roadmap via a legitimate automated STS token and overprivileged inherited permissions triggered by Config v17; external delivery and human motive remain unestablished.";
-    const isOptimalFinding = finding === optimalFindingString;
-    const findingScore = isOptimalFinding ? 15 : 0;
-
-    // 4. Chronological Timeline Reconstruction (up to 15 pts)
-    const timelineCount = timelineIds.length;
-    const hasPreAccessEvents = timelineIds.some((id) =>
-      ["IAM-POL-201", "CFG-AUD-202", "ACL-CHK-206"].includes(id),
-    );
-    const hasExecutionEvents = timelineIds.some((id) =>
-      ["STS-ISS-208", "AUTH-EVAL-212", "OBJ-RET-213"].includes(id),
-    );
-    const timelineOrderBonus = hasPreAccessEvents && hasExecutionEvents ? 5 : 0;
-    const timelineCountScore = timelineCount >= 5 ? 10 : timelineCount >= 3 ? 6 : timelineCount * 2;
-    const timelineScore = Math.min(15, timelineCountScore + timelineOrderBonus);
-
-    // 5. Established vs Unknown distinction (up to 10 pts)
-    const establishedScore = establishedVsUnknown.trim().length >= 40 ? 10 : 0;
-
-    // 6. Alternative explanation (up to 10 pts)
-    const alternativeScore = alternative.trim().length >= 30 ? 10 : 0;
-
-    // 7. Next evidence request (up to 10 pts)
-    const nextEvidenceScore = nextEvidence.trim().length >= 30 ? 10 : 0;
-
-    const totalScore = Math.min(
-      100,
-      evidenceScore +
-        distractionScore +
-        findingScore +
-        timelineScore +
-        establishedScore +
-        alternativeScore +
-        nextEvidenceScore,
-    );
-
-    return {
-      totalScore,
-      evidenceScore,
-      distractionScore,
-      findingScore,
-      timelineScore,
-      establishedScore,
-      alternativeScore,
-      nextEvidenceScore,
-      matchedKeyIds,
-      matchedDistractions,
-      isOptimalFinding,
-    };
-  }, [evidenceIds, finding, timelineIds, establishedVsUnknown, alternative, nextEvidence]);
 
   return (
     <div className="space-y-5">
@@ -259,7 +201,7 @@ export function AccessInvestigation({
               authorization events, identify governance oversights, and determine what the available
               evidence does and does not establish.
             </p>
-            <div className="mt-4 flex flex-wrap gap-2 font-mono text-[10px] tracking-widest">
+            <div className="mt-4 flex flex-wrap gap-2 font-mono text-[11px] tracking-widest">
               <span className="border border-primary/40 px-2 py-1 text-primary">CASE BF-007</span>
               <span className="border border-border px-2 py-1 text-muted-foreground">
                 15 ACCESS RECORDS
@@ -273,7 +215,7 @@ export function AccessInvestigation({
             </div>
           </div>
           <div className="min-w-32 border border-border bg-background p-3">
-            <div className="font-mono text-[10px] tracking-widest text-muted-foreground">
+            <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
               BOOKMARKED
             </div>
             <div className="mt-1 font-mono text-2xl text-primary">
@@ -285,7 +227,7 @@ export function AccessInvestigation({
       </AccessPanel>
 
       {/* Main Investigation Workspace: Left Evidence Vault, Right Record & Timeline */}
-      <div className="grid gap-5 xl:grid-cols-[1.05fr_1fr]">
+      <div className="grid items-start gap-5 lg:grid-cols-[1.05fr_1fr]">
         {/* Evidence Vault */}
         <AccessPanel title="Access Evidence Vault" icon={FileSearch}>
           <div className="space-y-3">
@@ -304,7 +246,7 @@ export function AccessInvestigation({
                 <button
                   key={item}
                   onClick={() => setCategory(item)}
-                  className={`border px-2.5 py-1.5 font-mono text-[10px] tracking-wider transition-colors ${
+                  className={`border px-2.5 py-1.5 font-mono text-[11px] tracking-wider transition-colors ${
                     category === item
                       ? "border-primary bg-primary/10 text-primary"
                       : "border-border text-muted-foreground hover:border-primary/50"
@@ -317,7 +259,7 @@ export function AccessInvestigation({
 
             <button
               onClick={() => setShowBookmarkedOnly((value) => !value)}
-              className={`flex items-center gap-2 border px-3 py-2 font-mono text-[10px] tracking-wider transition-colors ${
+              className={`flex items-center gap-2 border px-3 py-2 font-mono text-[11px] tracking-wider transition-colors ${
                 showBookmarkedOnly
                   ? "border-primary text-primary"
                   : "border-border text-muted-foreground"
@@ -327,7 +269,7 @@ export function AccessInvestigation({
               {showBookmarkedOnly ? "SHOW ALL RECORDS" : "BOOKMARKS ONLY"}
             </button>
 
-            <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+            <div className="flex items-center justify-between font-mono text-[11px] text-muted-foreground">
               <span>{filteredEvidence.length} RECORDS MATCH</span>
               <span>UTC / TAMPER-VERIFIED LOGS</span>
             </div>
@@ -350,13 +292,13 @@ export function AccessInvestigation({
                             {record.id}
                           </span>
                           <span
-                            className={`border px-1.5 py-0.5 font-mono text-[9px] ${
+                            className={`border px-1.5 py-0.5 font-mono text-[10px] ${
                               CATEGORY_COLORS[record.category]
                             }`}
                           >
                             {record.category}
                           </span>
-                          <span className="font-mono text-[10px] text-muted-foreground">
+                          <span className="font-mono text-[11px] text-muted-foreground">
                             {record.time} UTC
                           </span>
                         </div>
@@ -392,7 +334,7 @@ export function AccessInvestigation({
               </div>
               <button
                 onClick={() => toggleBookmark(selectedRecord.id)}
-                className="flex items-center gap-2 border border-border px-3 py-2 font-mono text-[10px] tracking-wider transition-colors hover:border-primary"
+                className="flex items-center gap-2 border border-border px-3 py-2 font-mono text-[11px] tracking-wider transition-colors hover:border-primary"
               >
                 {bookmarks.includes(selectedRecord.id) ? (
                   <BookmarkCheck className="h-4 w-4 text-primary" />
@@ -407,7 +349,7 @@ export function AccessInvestigation({
               <AccessMetadata label="Timestamp" value={`${selectedRecord.time} UTC`} />
               <AccessMetadata label="Category" value={selectedRecord.category} />
               <div className="col-span-2 bg-background p-3">
-                <div className="font-mono text-[9px] uppercase tracking-widest text-muted-foreground">
+                <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
                   Source System / Host
                 </div>
                 <div className="mt-1 font-mono text-xs">{selectedRecord.source}</div>
@@ -415,7 +357,7 @@ export function AccessInvestigation({
             </div>
 
             <div className="mt-4">
-              <div className="font-mono text-[10px] tracking-widest text-muted-foreground">
+              <div className="font-mono text-[11px] tracking-widest text-muted-foreground">
                 FORENSIC RECORD DETAIL
               </div>
               <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
@@ -427,7 +369,7 @@ export function AccessInvestigation({
               {selectedRecord.tags.map((tag) => (
                 <span
                   key={tag}
-                  className="border border-border px-2 py-1 font-mono text-[9px] text-muted-foreground"
+                  className="border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground"
                 >
                   {tag}
                 </span>
@@ -458,7 +400,7 @@ export function AccessInvestigation({
             </p>
 
             <div className="mt-4 flex items-center justify-between">
-              <span className="font-mono text-[10px] tracking-widest text-muted-foreground">
+              <span className="font-mono text-[11px] tracking-widest text-muted-foreground">
                 RECONSTRUCTED SEQUENCE
               </span>
               <span className="font-mono text-xs text-primary">
@@ -471,7 +413,7 @@ export function AccessInvestigation({
                 {timelineRecords.map((record, index) => (
                   <div key={record.id} className="flex items-start gap-3">
                     <div className="flex flex-col items-center">
-                      <span className="flex h-6 w-6 items-center justify-center rounded-full border border-primary/50 font-mono text-[10px] text-primary">
+                      <span className="flex h-6 w-6 items-center justify-center rounded-full border border-primary/50 font-mono text-[11px] text-primary">
                         {index + 1}
                       </span>
                       {index < timelineRecords.length - 1 && (
@@ -480,7 +422,7 @@ export function AccessInvestigation({
                     </div>
                     <div className="min-w-0 flex-1 border border-border bg-background p-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[10px] text-primary">
+                        <span className="font-mono text-[11px] text-primary">
                           {record.time} UTC - {record.id}
                         </span>
                         <span
@@ -502,6 +444,12 @@ export function AccessInvestigation({
                     </button>
                   </div>
                 ))}
+                <button
+                  onClick={timelineAsEvidence}
+                  className="mt-2 w-full border border-primary/50 px-3 py-2 font-mono text-[11px] tracking-wider text-primary transition-colors hover:bg-primary/10"
+                >
+                  ADD TIMELINE IDS TO REPORT EVIDENCE
+                </button>
               </div>
             ) : (
               <div className="mt-3 border border-dashed border-border p-5 text-center">
@@ -530,7 +478,7 @@ export function AccessInvestigation({
         <div className="grid gap-5 md:grid-cols-2">
           {/* Question 01: Primary Finding */}
           <div className="space-y-2 md:col-span-2">
-            <label className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+            <label className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
               01 / Most Defensible Finding About How Access Occurred
             </label>
             <select
@@ -539,29 +487,17 @@ export function AccessInvestigation({
               className="w-full border border-border bg-background p-3 text-sm outline-none focus:border-primary"
             >
               <option value="">Select your conclusion...</option>
-              <option value="svc-exportbridge accessed the roadmap via a legitimate automated STS token and overprivileged inherited permissions triggered by Config v17; external delivery and human motive remain unestablished.">
-                svc-exportbridge accessed the roadmap via a legitimate automated STS token and
-                overprivileged inherited permissions triggered by Config v17; external delivery and
-                human motive remain unestablished.
-              </option>
-              <option value="A rogue insider (m.vance) maliciously altered Config v17 and directly exfiltrated the roadmap during an admin SSH session.">
-                A rogue insider (m.vance) maliciously altered Config v17 and directly exfiltrated
-                the roadmap during an admin SSH session.
-              </option>
-              <option value="External adversaries compromised the svc-exportbridge private keys via brute-force VPN credentials to impersonate the service identity.">
-                External adversaries compromised the svc-exportbridge private keys via brute-force
-                VPN credentials to impersonate the service identity.
-              </option>
-              <option value="The alert was an authorization engine false positive and the restricted document was never retrieved from the secure vault.">
-                The alert was an authorization engine false positive and the restricted document was
-                never retrieved from the secure vault.
-              </option>
+              {STAGE2_FINDINGS.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
             </select>
           </div>
 
           {/* Question 02: Evidence IDs */}
           <div className="space-y-2 md:col-span-2">
-            <label className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+            <label className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
               02 / Supporting Evidence IDs
             </label>
             <input
@@ -570,7 +506,7 @@ export function AccessInvestigation({
               placeholder="Example: IAM-POL-201, CFG-AUD-202, ACL-CHK-206, STS-ISS-208, AUTH-EVAL-212, OBJ-RET-213"
               className="w-full border border-border bg-background p-3 text-sm outline-none focus:border-primary"
             />
-            <p className="text-[10px] text-muted-foreground">
+            <p className="text-[11px] text-muted-foreground">
               Provide the exact evidence IDs that substantiate your finding. Separate IDs with
               commas or spaces.
             </p>
@@ -578,7 +514,7 @@ export function AccessInvestigation({
 
           {/* Question 03: Established vs Unknown */}
           <div className="space-y-2">
-            <label className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+            <label className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
               03 / What is Established vs. What Remains Unknown
             </label>
             <textarea
@@ -588,12 +524,12 @@ export function AccessInvestigation({
               placeholder="Distinguish strictly what is technically established by the evidence versus what remains unknown or hypothetical (e.g., automated token mechanics vs committer intent; internal object streaming vs external exfiltration)."
               className="w-full resize-y border border-border bg-background p-3 text-sm leading-relaxed outline-none focus:border-primary"
             />
-            <p className="text-[10px] text-muted-foreground">Minimum 40 characters.</p>
+            <p className="text-[11px] text-muted-foreground">Minimum 40 characters.</p>
           </div>
 
           {/* Question 04: Alternative Explanation */}
           <div className="space-y-2">
-            <label className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+            <label className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
               04 / Alternative Plausible Explanation
             </label>
             <textarea
@@ -603,12 +539,12 @@ export function AccessInvestigation({
               placeholder="Formulate an alternative explanation (e.g., routine quarterly maintenance misconfiguration vs intentional insider evasion using a service identity) and explain what facts support or weaken it."
               className="w-full resize-y border border-border bg-background p-3 text-sm leading-relaxed outline-none focus:border-primary"
             />
-            <p className="text-[10px] text-muted-foreground">Minimum 30 characters.</p>
+            <p className="text-[11px] text-muted-foreground">Minimum 30 characters.</p>
           </div>
 
           {/* Question 05: Next Evidence Request */}
           <div className="space-y-2">
-            <label className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+            <label className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
               05 / Next Evidence Request & Justification
             </label>
             <textarea
@@ -618,12 +554,12 @@ export function AccessInvestigation({
               placeholder="Specify the exact log, artifact, or corroborating source you would request next (e.g., PR code review approvals for commit a94f2b1, SEC-5519 ticket logs, or scheduler invocation parameters) and justify why."
               className="w-full resize-y border border-border bg-background p-3 text-sm leading-relaxed outline-none focus:border-primary"
             />
-            <p className="text-[10px] text-muted-foreground">Minimum 30 characters.</p>
+            <p className="text-[11px] text-muted-foreground">Minimum 30 characters.</p>
           </div>
 
           {/* Question 06: Reasoning & Chronology */}
           <div className="space-y-2">
-            <label className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+            <label className="font-mono text-[11px] uppercase tracking-widest text-muted-foreground">
               06 / Chronological Sequence & Access Path Reasoning
             </label>
             <textarea
@@ -633,147 +569,33 @@ export function AccessInvestigation({
               placeholder="Detail the chronological sequence of access events from configuration and policy setup to token issuance, request validation, ACL evaluation, and object retrieval. Explain why human logins did not cause this event."
               className="w-full resize-y border border-border bg-background p-3 text-sm leading-relaxed outline-none focus:border-primary"
             />
-            <p className="text-[10px] text-muted-foreground">Minimum 50 characters.</p>
+            <p className="text-[11px] text-muted-foreground">Minimum 50 characters.</p>
           </div>
         </div>
 
-        {/* Submission Feedback & Score Breakdown */}
-        {submitted && (
-          <div className="mt-5 border border-primary/40 bg-primary/5 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-sm text-primary">
-              <span className="flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4" />
-                STAGE 02 REPORT RECORDED LOCALLY
-              </span>
-              <span className="text-xs text-muted-foreground">FORENSIC QUALITY EVALUATION</span>
-            </div>
-
-            <div className="mt-3 flex items-baseline gap-3">
-              <span className="font-mono text-3xl font-bold">{evaluation.totalScore}</span>
-              <span className="font-mono text-sm text-muted-foreground">/ 100 POINTS</span>
-              <span
-                className={`ml-3 rounded-sm border px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider ${
-                  evaluation.totalScore >= 75
-                    ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-400"
-                    : evaluation.totalScore >= 50
-                      ? "border-warning/50 bg-warning/10 text-warning"
-                      : "border-destructive/50 bg-destructive/10 text-destructive"
-                }`}
-              >
-                {evaluation.totalScore >= 75
-                  ? "DEFENSIBLE FORENSIC FINDING"
-                  : evaluation.totalScore >= 50
-                    ? "INCOMPLETE EVIDENCE SUPPORT"
-                    : "UNSUBSTANTIATED SPECULATION"}
-              </span>
-            </div>
-
-            {/* Criteria Breakdown Grid */}
-            <div className="mt-4 grid grid-cols-2 gap-2 border-t border-border/60 pt-3 text-xs md:grid-cols-4">
-              <div className="border border-border/60 bg-background/60 p-2">
-                <div className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-                  Evidence Relevance
-                </div>
-                <div className="mt-1 font-mono text-sm text-primary">
-                  {evaluation.evidenceScore} / 30
-                </div>
-              </div>
-
-              <div className="border border-border/60 bg-background/60 p-2">
-                <div className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-                  Distraction Discernment
-                </div>
-                <div className="mt-1 font-mono text-sm text-primary">
-                  {evaluation.distractionScore} / 10
-                </div>
-              </div>
-
-              <div className="border border-border/60 bg-background/60 p-2">
-                <div className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-                  Finding Defensibility
-                </div>
-                <div className="mt-1 font-mono text-sm text-primary">
-                  {evaluation.findingScore} / 15
-                </div>
-              </div>
-
-              <div className="border border-border/60 bg-background/60 p-2">
-                <div className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-                  Timeline Coherence
-                </div>
-                <div className="mt-1 font-mono text-sm text-primary">
-                  {evaluation.timelineScore} / 15
-                </div>
-              </div>
-
-              <div className="border border-border/60 bg-background/60 p-2">
-                <div className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-                  Established vs Unknown
-                </div>
-                <div className="mt-1 font-mono text-sm text-primary">
-                  {evaluation.establishedScore} / 10
-                </div>
-              </div>
-
-              <div className="border border-border/60 bg-background/60 p-2">
-                <div className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-                  Alternative Explanation
-                </div>
-                <div className="mt-1 font-mono text-sm text-primary">
-                  {evaluation.alternativeScore} / 10
-                </div>
-              </div>
-
-              <div className="border border-border/60 bg-background/60 p-2 col-span-2">
-                <div className="font-mono text-[9px] uppercase tracking-wider text-muted-foreground">
-                  Next Evidence Request
-                </div>
-                <div className="mt-1 font-mono text-sm text-primary">
-                  {evaluation.nextEvidenceScore} / 10
-                </div>
-              </div>
-            </div>
-
-            {/* Evaluator Remarks */}
-            <div className="mt-3 rounded border border-border/60 bg-background/80 p-3 text-xs leading-relaxed text-muted-foreground">
-              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-primary">
-                Evaluator Remarks:{" "}
-              </span>
-              {evaluation.isOptimalFinding ? (
-                <span>
-                  Excellent restraint. You correctly recognized that the service identity accessed
-                  the resource via legitimate automated STS authentication and overprivileged ACL
-                  inheritance, while properly acknowledging that external delivery and human motive
-                  remain unproven.
-                </span>
-              ) : (
-                <span>
-                  Review your primary finding. Attributing the incident to human password
-                  compromise, malicious exfiltration, or a false alarm conflicts with the
-                  cryptographically verified STS tokens, HSM logs, and successful object read
-                  events.
-                </span>
-              )}
-              {evaluation.matchedDistractions.length > 0 && (
-                <span className="mt-1 block text-warning">
-                  Note: Your report cited coincidental distraction records (
-                  {evaluation.matchedDistractions.join(", ")}). Correlate usernames, network
-                  subnets, and failure semantics to separate false leads from the true access chain.
-                </span>
-              )}
-            </div>
-          </div>
+        {result && (
+          <StageResultPanel
+            stageNumber={2}
+            result={result}
+            areas={[
+              { key: "findingScore", label: "Finding", max: 25 },
+              { key: "evidenceScore", label: "Evidence", max: 25 },
+              { key: "distractionScore", label: "Discernment", max: 10 },
+              { key: "timelineScore", label: "Timeline", max: 10 },
+              { key: "writtenScore", label: "Written Analysis", max: 30 },
+            ]}
+          />
         )}
 
         {/* Action Buttons */}
         <div className="mt-5 flex flex-wrap gap-3">
           <button
             onClick={() => void submitReport()}
-            disabled={!reportComplete}
+            disabled={!reportComplete || submitting}
             className="flex items-center gap-2 bg-primary px-4 py-2.5 font-mono text-xs font-bold tracking-wider text-primary-foreground transition-colors disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Send className="h-4 w-4" />
-            SUBMIT INVESTIGATION REPORT
+            {submitting ? "CHECKING REPORT…" : "SUBMIT INVESTIGATION REPORT"}
           </button>
           <button
             onClick={resetReport}
@@ -790,10 +612,23 @@ export function AccessInvestigation({
           )}
         </div>
 
-        <div className="mt-4 flex items-start gap-2 text-[10px] leading-relaxed text-muted-foreground">
+        {!reportComplete && (
+          <MissingRequirements
+            items={[
+              !finding.trim() && "Choose a finding (01)",
+              !evidenceIds.trim() && "List at least one evidence ID (02)",
+              needsChars("Established vs. unknown (03)", establishedVsUnknown, 40),
+              needsChars("Alternative explanation (04)", alternative, 30),
+              needsChars("Next evidence request (05)", nextEvidence, 30),
+              needsChars("Sequence and reasoning (06)", reasoning, 50),
+            ]}
+          />
+        )}
+
+        <div className="mt-4 flex items-start gap-2 text-[11px] leading-relaxed text-muted-foreground">
           <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-          Submitted reports are checked by the server. Sign in with Supabase configured to save
-          stage progress to your account.
+          Reports are checked by the server. Sign in to save your progress to your profile and the
+          leaderboard; otherwise it is kept on this device.
         </div>
         {submissionMessage && (
           <div className="mt-3 font-mono text-xs text-muted-foreground" role="status">
@@ -802,16 +637,9 @@ export function AccessInvestigation({
         )}
       </AccessPanel>
 
-      {/* Stage Completion Advancement Button */}
-      {!done && submitted && (
+      {(done || submitted) && (
         <div className="flex justify-end">
-          <button
-            onClick={onComplete}
-            className="flex items-center gap-2 border border-primary px-5 py-3 font-mono text-xs font-bold tracking-wider text-primary transition-colors hover:bg-primary/10"
-          >
-            MARK STAGE 02 COMPLETE
-            <ChevronRight className="h-4 w-4" />
-          </button>
+          <ContinueButton label="CONTINUE TO STAGE 03: EVIDENCE" onContinue={onContinue} />
         </div>
       )}
     </div>
@@ -821,7 +649,7 @@ export function AccessInvestigation({
 function AccessMetadata({ label, value }: { label: string; value: string }) {
   return (
     <div className="bg-background p-3">
-      <div className="font-mono text-[9px] uppercase tracking-widest text-muted-foreground">
+      <div className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
         {label}
       </div>
       <div className="mt-1 break-words font-mono text-xs">{value}</div>

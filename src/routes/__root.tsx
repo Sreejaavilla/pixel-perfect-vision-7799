@@ -12,6 +12,7 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { SITE_URL } from "../lib/site-url";
 
 function NotFoundComponent() {
   return (
@@ -80,12 +81,22 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "The Breach Files" },
       { name: "description", content: "Cyber-forensics investigation simulation." },
-      { name: "author", content: "Lovable" },
       { property: "og:title", content: "The Breach Files" },
       { property: "og:description", content: "Cyber-forensics investigation simulation." },
       { property: "og:type", content: "website" },
+      {
+        property: "og:image",
+        content: `${SITE_URL}/og-image.png`,
+      },
+      { property: "og:image:width", content: "1200" },
+      { property: "og:image:height", content: "630" },
+      { property: "og:url", content: `${SITE_URL}/` },
       { name: "twitter:card", content: "summary_large_image" },
-      { name: "twitter:site", content: "@Lovable" },
+      {
+        name: "twitter:image",
+        content: `${SITE_URL}/og-image.png`,
+      },
+      { name: "theme-color", content: "#0a100d" },
     ],
     links: [
       {
@@ -97,7 +108,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         rel: "stylesheet",
         href: "https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap",
       },
-      { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
+      { rel: "icon", href: "/favicon.ico", sizes: "any" },
     ],
   }),
   shellComponent: RootShell,

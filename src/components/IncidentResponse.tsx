@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { describeSubmission } from "../lib/stage-result";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -16,9 +17,11 @@ import {
   FACT_HYPOTHESIS_ITEMS,
   RESPONSE_DECISION_OPTIONS,
   SAFE_RECOVERY_STEPS,
-  calculateIncidentResponseScore,
+  type IncidentResponseState,
 } from "../lib/stage5-response";
 import { submitStageServerFn } from "../api/submissions";
+import { ContinueButton, StageResultPanel, type StageResult } from "./StageResultPanel";
+import { CaseClosedCard } from "./CaseClosedCard";
 
 type Phase = 1 | 2 | 3 | 4 | "completion";
 
@@ -50,74 +53,81 @@ interface Phase4State {
   nextInvestigationSteps: string;
 }
 
+/** Lets Enter and Space select a card that is not a native button. */
+function activateOnKey(event: React.KeyboardEvent<HTMLElement>) {
+  if (event.target !== event.currentTarget) return;
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    event.currentTarget.click();
+  }
+}
+
 export function IncidentResponse({
   done,
   authToken,
   onComplete,
+  onContinue,
   initialPhase = 1,
+  initialResponse,
 }: {
   done: boolean;
   authToken?: string | undefined;
-  onComplete: () => void;
+  onComplete: (response: IncidentResponseState, completedStages?: number[]) => void;
+  onContinue: () => void;
   initialPhase?: Phase | 5;
+  initialResponse?: IncidentResponseState;
 }) {
-  const normalizedInitial: Phase = initialPhase === 5 ? "completion" : initialPhase;
+  const normalizedInitial: Phase =
+    done || initialResponse ? "completion" : initialPhase === 5 ? "completion" : initialPhase;
   const [currentPhase, setCurrentPhase] = useState<Phase>(normalizedInitial);
   const [highestVisitedPhase, setHighestVisitedPhase] = useState<number>(
     done ? 5 : normalizedInitial === "completion" ? 5 : normalizedInitial,
   );
   const [showResetConfirm, setShowResetConfirm] = useState(false);
-  const [isSubmitted, setIsSubmitted] = useState(done);
+  const [isSubmitted, setIsSubmitted] = useState(done || Boolean(initialResponse));
   const [submissionMessage, setSubmissionMessage] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [result, setResult] = useState<StageResult | null>(null);
 
   // Phase 1 State
-  const [phase1, setPhase1] = useState<Phase1State>({
-    selectedActionIds: ["ACT-01", "ACT-02"],
-    actionPriorities: {
-      "ACT-01": "immediate",
-      "ACT-02": "immediate",
+  const [phase1, setPhase1] = useState<Phase1State>(
+    initialResponse?.phase1 ?? {
+      selectedActionIds: [],
+      actionPriorities: {},
+      justification: "",
     },
-    justification: "",
-  });
+  );
 
   // Phase 2 State
-  const [phase2, setPhase2] = useState<Phase2State>({
-    selectedSourceIds: ["SRC-01", "SRC-02", "SRC-03", "SRC-04"],
-    sourcePriorities: {
-      "SRC-01": 1,
-      "SRC-02": 1,
-      "SRC-03": 1,
-      "SRC-04": 1,
+  const [phase2, setPhase2] = useState<Phase2State>(
+    initialResponse?.phase2 ?? {
+      selectedSourceIds: [],
+      sourcePriorities: {},
+      custodian: "",
+      acquisitionMethod: "",
+      evidenceLockerLocation: "",
+      chainOfCustodyNotes: "",
     },
-    custodian: "Incident Response Lead (SecOps)",
-    acquisitionMethod: "Read-only snapshot with SHA-256 verification and container log freeze",
-    evidenceLockerLocation: "Forensic Storage Vault / S3 read-only legal-hold enclave",
-    chainOfCustodyNotes: "",
-  });
+  );
 
   // Phase 3 State
-  const [phase3, setPhase3] = useState<Phase3State>({
-    scopeResponses: {
-      "SCP-01": "Audit all access under /projects/* during config v17 deployment window.",
-      "SCP-02": "Enforce container-level IAM boundaries and remove broad S3 permissions.",
-      "SCP-03": "Verify export-worker-03 was the solitary container executing job EB-2041.",
-      "SCP-04": "Confirm STS instance profile used; rotate temporary session credentials.",
-      "SCP-05": "Correlate border gateway flow logs and request partner SFTP transfer records.",
-      "SCP-06":
-        "Attribute incident to lack of peer review on commit a94f2b1 and overly broad wildcard.",
+  const [phase3, setPhase3] = useState<Phase3State>(
+    initialResponse?.phase3 ?? {
+      scopeResponses: {},
+      selectedRecoveryStepIds: [],
+      recoveryPlanRationale: "",
     },
-    selectedRecoveryStepIds: ["REC-01", "REC-02", "REC-03", "REC-04", "REC-05"],
-    recoveryPlanRationale: "",
-  });
+  );
 
   // Phase 4 State
-  const [phase4, setPhase4] = useState<Phase4State>({
-    decisionId: "DEC-OPT-01",
-    classifications: {},
-    decisionRationale: "",
-    nextInvestigationSteps: "",
-  });
+  const [phase4, setPhase4] = useState<Phase4State>(
+    initialResponse?.phase4 ?? {
+      decisionId: "",
+      classifications: {},
+      decisionRationale: "",
+      nextInvestigationSteps: "",
+    },
+  );
 
   // Validation checks per phase
   const isPhase1Valid = useMemo(() => {
@@ -178,42 +188,28 @@ export function IncidentResponse({
     }
   };
 
-  // Scoring calculation (Max 100)
-  const scoreBreakdown = useMemo(() => {
-    return calculateIncidentResponseScore({ phase1, phase2, phase3, phase4 });
-  }, [phase1, phase2, phase3, phase4]);
-
   const submitResponse = async () => {
     if (!isPhase4Valid || isSubmitting) return;
     setIsSubmitting(true);
     setSubmissionMessage("");
     try {
-      const result = await submitStageServerFn({
+      const response = await submitStageServerFn({
         data: {
           stageId: 5,
           authToken,
           payload: { phase1, phase2, phase3, phase4 },
         },
       });
-      setSubmissionMessage(
-        !result.success
-          ? result.remarks
-          : result.persistedToSupabase
-            ? `Response verified and saved (${result.score}/100).`
-            : `Response verified (${result.score}/100). Sign in and configure Supabase to save progress.`,
-      );
-      if (result.success && result.passed) {
+      setResult(response);
+      setSubmissionMessage(describeSubmission(response));
+      if (response.success && response.passed) {
         setIsSubmitted(true);
         setHighestVisitedPhase(5);
         setCurrentPhase("completion");
-        onComplete();
-      } else if (result.success) {
-        setSubmissionMessage(
-          `Response did not meet the server pass threshold (${result.score}/100). Revise and submit again.`,
-        );
+        onComplete({ phase1, phase2, phase3, phase4 }, response.completedStages);
       }
     } catch {
-      setSubmissionMessage("Server verification failed. Please retry your response.");
+      setSubmissionMessage("The server could not check your response. Please try again.");
     } finally {
       setIsSubmitting(false);
     }
@@ -248,6 +244,8 @@ export function IncidentResponse({
     setHighestVisitedPhase(1);
     setIsSubmitted(false);
     setShowResetConfirm(false);
+    setResult(null);
+    setSubmissionMessage("");
   };
 
   const phases = [
@@ -335,6 +333,7 @@ export function IncidentResponse({
                   isClickable && navigateToPhase(p.num === 5 ? "completion" : (p.num as Phase))
                 }
                 disabled={!isClickable}
+                aria-current={isCurrent ? "step" : undefined}
                 className={`flex items-center gap-2 border p-2.5 text-left transition-all ${
                   isCurrent
                     ? "border-emerald-500 bg-emerald-950/30 text-emerald-300"
@@ -342,7 +341,7 @@ export function IncidentResponse({
                       ? "border-emerald-500/40 bg-zinc-900/60 text-zinc-300 hover:border-emerald-500/70"
                       : isClickable
                         ? "border-zinc-800 bg-zinc-900/30 text-muted-foreground hover:border-zinc-700 hover:text-foreground"
-                        : "cursor-not-allowed border-zinc-900 bg-black/40 text-zinc-600 opacity-60"
+                        : "cursor-not-allowed border-zinc-900 bg-black/40 text-zinc-400 opacity-60"
                 }`}
               >
                 <div
@@ -356,11 +355,11 @@ export function IncidentResponse({
                 >
                   {isCompleted ? <Check className="h-3.5 w-3.5" /> : p.num}
                 </div>
-                <div className="truncate">
-                  <div className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                <div className="min-w-0">
+                  <div className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                     Phase 0{p.num}
                   </div>
-                  <div className="truncate font-mono text-xs font-bold">{p.label}</div>
+                  <div className="font-mono text-xs font-bold leading-snug">{p.label}</div>
                 </div>
               </button>
             );
@@ -492,47 +491,32 @@ export function IncidentResponse({
                         };
                       });
                     }}
-                    className={`cursor-pointer border p-4 transition-all ${
+                    role="checkbox"
+                    tabIndex={0}
+                    aria-checked={isSelected}
+                    onKeyDown={activateOnKey}
+                    className={`cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary border p-4 transition-all ${
                       isSelected
-                        ? action.category === "destructive"
-                          ? "border-red-500 bg-red-950/20"
-                          : action.category === "disproportionate"
-                            ? "border-amber-500 bg-amber-950/20"
-                            : "border-emerald-500 bg-emerald-950/20"
+                        ? "border-emerald-500 bg-emerald-950/20"
                         : "border-border bg-card/60 hover:border-zinc-700"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-2">
                         <div
-                          className={`flex h-5 w-5 items-center justify-center border font-mono text-[10px] ${
+                          className={`flex h-5 w-5 items-center justify-center border font-mono text-[11px] ${
                             isSelected
-                              ? action.category === "destructive"
-                                ? "border-red-500 bg-red-500 text-white"
-                                : action.category === "disproportionate"
-                                  ? "border-amber-500 bg-amber-500 text-black"
-                                  : "border-emerald-500 bg-emerald-500 text-black"
+                              ? "border-emerald-500 bg-emerald-500 text-black"
                               : "border-zinc-700 text-transparent"
                           }`}
+                          aria-hidden="true"
                         >
-                          ✓
+                          {isSelected ? "✓" : ""}
                         </div>
                         <span className="font-mono text-xs font-bold text-foreground">
                           {action.id}
                         </span>
                       </div>
-
-                      <span
-                        className={`font-mono text-[10px] uppercase tracking-wider px-2 py-0.5 border ${
-                          action.category === "appropriate"
-                            ? "border-emerald-500/30 text-emerald-400 bg-emerald-500/10"
-                            : action.category === "disproportionate"
-                              ? "border-amber-500/30 text-amber-400 bg-amber-500/10"
-                              : "border-red-500/30 text-red-400 bg-red-500/10"
-                        }`}
-                      >
-                        {action.category}
-                      </span>
                     </div>
 
                     <h3 className="mt-2.5 font-mono text-sm font-bold text-foreground">
@@ -542,10 +526,12 @@ export function IncidentResponse({
                       {action.description}
                     </p>
 
-                    <div className="mt-3 border-t border-border/60 pt-2.5 font-mono text-[11px] text-zinc-400">
-                      <span className="text-zinc-500">Forensic Impact: </span>
-                      {action.forensicImpact}
-                    </div>
+                    {(done || result) && (
+                      <div className="mt-3 border-t border-border/60 pt-2.5 font-mono text-[11px] text-zinc-400">
+                        <span className="text-zinc-400">Forensic Impact: </span>
+                        {action.forensicImpact}
+                      </div>
+                    )}
 
                     {/* Priority selection if selected */}
                     {isSelected && (
@@ -553,7 +539,7 @@ export function IncidentResponse({
                         className="mt-3 flex items-center justify-between border-t border-border/80 pt-2.5"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <span className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                        <span className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                           Execution Priority:
                         </span>
                         <div className="flex gap-1.5">
@@ -569,10 +555,10 @@ export function IncidentResponse({
                                   },
                                 }));
                               }}
-                              className={`px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider border ${
+                              className={`px-2 py-0.5 font-mono text-[11px] uppercase tracking-wider border ${
                                 priority === pVal
                                   ? "border-emerald-400 bg-emerald-500/20 text-emerald-300 font-bold"
-                                  : "border-zinc-800 text-zinc-500 hover:text-zinc-300"
+                                  : "border-zinc-800 text-zinc-400 hover:text-zinc-300"
                               }`}
                             >
                               {pVal}
@@ -597,9 +583,9 @@ export function IncidentResponse({
                 onChange={(e) => setPhase1((prev) => ({ ...prev, justification: e.target.value }))}
                 placeholder="Explain why your selected containment actions protect the environment, prevent evidence spoliation, and maintain operational stability..."
                 rows={3}
-                className="mt-2 w-full border border-border bg-black/50 p-3 font-mono text-xs text-foreground placeholder:text-zinc-600 focus:border-emerald-500 focus:outline-none"
+                className="mt-2 w-full border border-border bg-black/50 p-3 font-mono text-xs text-foreground placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none"
               />
-              <div className="mt-1 flex justify-between font-mono text-[10px] text-muted-foreground">
+              <div className="mt-1 flex justify-between font-mono text-[11px] text-muted-foreground">
                 <span>Minimum 20 characters required.</span>
                 <span>{phase1.justification.trim().length} chars</span>
               </div>
@@ -679,7 +665,7 @@ export function IncidentResponse({
 
                           const nextPriorities = { ...prev.sourcePriorities };
                           if (!exists && !nextPriorities[source.id]) {
-                            nextPriorities[source.id] = source.recommendedPriority;
+                            nextPriorities[source.id] = 2;
                           }
 
                           return {
@@ -689,41 +675,32 @@ export function IncidentResponse({
                           };
                         });
                       }}
-                      className={`cursor-pointer border p-3.5 transition-all ${
+                      role="checkbox"
+                      tabIndex={0}
+                      aria-checked={isSelected}
+                      onKeyDown={activateOnKey}
+                      className={`cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary border p-3.5 transition-all ${
                         isSelected
-                          ? source.category === "distractor"
-                            ? "border-amber-500/70 bg-amber-950/20"
-                            : "border-emerald-500 bg-emerald-950/20"
+                          ? "border-emerald-500 bg-emerald-950/20"
                           : "border-border bg-card/60 hover:border-zinc-700"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <div
-                            className={`flex h-4 w-4 items-center justify-center border font-mono text-[9px] ${
+                            className={`flex h-4 w-4 items-center justify-center border font-mono text-[10px] ${
                               isSelected
                                 ? "border-emerald-500 bg-emerald-500 text-black font-bold"
                                 : "border-zinc-700 text-transparent"
                             }`}
+                            aria-hidden="true"
                           >
-                            ✓
+                            {isSelected ? "✓" : ""}
                           </div>
                           <span className="font-mono text-xs font-bold text-foreground">
                             {source.id}
                           </span>
                         </div>
-
-                        <span
-                          className={`font-mono text-[9px] uppercase tracking-wider px-1.5 py-0.5 border ${
-                            source.category === "critical"
-                              ? "border-emerald-500/40 text-emerald-300 bg-emerald-500/10"
-                              : source.category === "high"
-                                ? "border-cyan-500/40 text-cyan-300 bg-cyan-500/10"
-                                : "border-zinc-700 text-zinc-500 bg-zinc-900"
-                          }`}
-                        >
-                          {source.category}
-                        </span>
                       </div>
 
                       <h4 className="mt-2 font-mono text-xs font-bold text-foreground">
@@ -733,8 +710,8 @@ export function IncidentResponse({
                         {source.description}
                       </p>
 
-                      <div className="mt-2 text-[10px] font-mono text-zinc-400">
-                        <span className="text-zinc-500">Host/System: </span>
+                      <div className="mt-2 text-[11px] font-mono text-zinc-400">
+                        <span className="text-zinc-400">Host/System: </span>
                         {source.system}
                       </div>
 
@@ -744,7 +721,7 @@ export function IncidentResponse({
                           className="mt-3 flex items-center justify-between border-t border-border/80 pt-2"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <span className="font-mono text-[10px] text-muted-foreground">
+                          <span className="font-mono text-[11px] text-muted-foreground">
                             Priority:
                           </span>
                           <div className="flex gap-1">
@@ -760,10 +737,10 @@ export function IncidentResponse({
                                     },
                                   }));
                                 }}
-                                className={`px-2 py-0.5 font-mono text-[10px] border ${
+                                className={`px-2 py-0.5 font-mono text-[11px] border ${
                                   priority === pNum
                                     ? "border-emerald-400 bg-emerald-500/20 text-emerald-300 font-bold"
-                                    : "border-zinc-800 text-zinc-500 hover:text-zinc-300"
+                                    : "border-zinc-800 text-zinc-400 hover:text-zinc-300"
                                 }`}
                               >
                                 P{pNum}
@@ -786,7 +763,7 @@ export function IncidentResponse({
 
               <div className="mt-3 grid gap-4 md:grid-cols-3">
                 <div>
-                  <label className="block font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                  <label className="block font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                     Evidence Custodian / Lead
                   </label>
                   <input
@@ -799,7 +776,7 @@ export function IncidentResponse({
                 </div>
 
                 <div>
-                  <label className="block font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                  <label className="block font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                     Acquisition & Hash Method
                   </label>
                   <input
@@ -814,7 +791,7 @@ export function IncidentResponse({
                 </div>
 
                 <div>
-                  <label className="block font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                  <label className="block font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                     Secure Storage / Evidence Locker
                   </label>
                   <input
@@ -833,7 +810,7 @@ export function IncidentResponse({
               </div>
 
               <div className="mt-4">
-                <label className="block font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                   Chain-of-Custody Considerations & Integrity Measures{" "}
                   <span className="text-emerald-400">*</span>
                 </label>
@@ -844,9 +821,9 @@ export function IncidentResponse({
                   }
                   placeholder="Record timestamping, write-blocking mechanisms, pre/post acquisition hashes, and access restrictions to ensure court/audit admissibility..."
                   rows={3}
-                  className="mt-1.5 w-full border border-border bg-black/50 p-3 font-mono text-xs text-foreground placeholder:text-zinc-600 focus:border-emerald-500 focus:outline-none"
+                  className="mt-1.5 w-full border border-border bg-black/50 p-3 font-mono text-xs text-foreground placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none"
                 />
-                <div className="mt-1 flex justify-between font-mono text-[10px] text-muted-foreground">
+                <div className="mt-1 flex justify-between font-mono text-[11px] text-muted-foreground">
                   <span>Minimum 15 characters required.</span>
                   <span>{phase2.chainOfCustodyNotes.trim().length} chars</span>
                 </div>
@@ -984,25 +961,26 @@ export function IncidentResponse({
                           };
                         });
                       }}
-                      className={`cursor-pointer border p-3 transition-all ${
+                      role="checkbox"
+                      tabIndex={0}
+                      aria-checked={isSelected}
+                      onKeyDown={activateOnKey}
+                      className={`cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary border p-3 transition-all ${
                         isSelected
-                          ? !step.recommended
-                            ? "border-red-500 bg-red-950/20"
-                            : "border-emerald-500 bg-emerald-950/20"
+                          ? "border-emerald-500 bg-emerald-950/20"
                           : "border-border bg-card/60 hover:border-zinc-700"
                       }`}
                     >
                       <div className="flex items-center gap-2">
                         <div
-                          className={`flex h-4 w-4 items-center justify-center border font-mono text-[9px] ${
+                          className={`flex h-4 w-4 items-center justify-center border font-mono text-[10px] ${
                             isSelected
-                              ? !step.recommended
-                                ? "border-red-500 bg-red-500 text-white font-bold"
-                                : "border-emerald-500 bg-emerald-500 text-black font-bold"
+                              ? "border-emerald-500 bg-emerald-500 text-black font-bold"
                               : "border-zinc-700 text-transparent"
                           }`}
+                          aria-hidden="true"
                         >
-                          ✓
+                          {isSelected ? "✓" : ""}
                         </div>
                         <span className="font-mono text-xs font-bold text-foreground">
                           {step.title}
@@ -1015,7 +993,7 @@ export function IncidentResponse({
               </div>
 
               <div className="mt-4">
-                <label className="block font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                   Recovery Validation Rationale & Phased Rollout Plan{" "}
                   <span className="text-emerald-400">*</span>
                 </label>
@@ -1029,9 +1007,9 @@ export function IncidentResponse({
                   }
                   placeholder="Outline the staged re-enablement plan, synthetic testing criteria, and SIEM monitoring alarms..."
                   rows={3}
-                  className="mt-1.5 w-full border border-border bg-black/50 p-3 font-mono text-xs text-foreground placeholder:text-zinc-600 focus:border-emerald-500 focus:outline-none"
+                  className="mt-1.5 w-full border border-border bg-black/50 p-3 font-mono text-xs text-foreground placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none"
                 />
-                <div className="mt-1 flex justify-between font-mono text-[10px] text-muted-foreground">
+                <div className="mt-1 flex justify-between font-mono text-[11px] text-muted-foreground">
                   <span>Minimum 15 characters required.</span>
                   <span>{phase3.recoveryPlanRationale.trim().length} chars</span>
                 </div>
@@ -1106,11 +1084,13 @@ export function IncidentResponse({
                     <div
                       key={opt.id}
                       onClick={() => setPhase4((prev) => ({ ...prev, decisionId: opt.id }))}
-                      className={`cursor-pointer border p-4 transition-all ${
+                      role="radio"
+                      tabIndex={0}
+                      aria-checked={isSelected}
+                      onKeyDown={activateOnKey}
+                      className={`cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary border p-4 transition-all ${
                         isSelected
-                          ? opt.isOptimal
-                            ? "border-emerald-500 bg-emerald-950/30"
-                            : "border-amber-500 bg-amber-950/30"
+                          ? "border-emerald-500 bg-emerald-950/30"
                           : "border-border bg-card/60 hover:border-zinc-700"
                       }`}
                     >
@@ -1127,22 +1107,11 @@ export function IncidentResponse({
                             {opt.label}
                           </span>
                         </div>
-
-                        {opt.isOptimal && (
-                          <span className="border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-emerald-400">
-                            Recommended Stance
-                          </span>
-                        )}
                       </div>
 
                       <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
                         {opt.description}
                       </p>
-
-                      <div className="mt-2 text-[11px] font-mono text-zinc-400">
-                        <span className="text-zinc-500">Legal & Operational Implications: </span>
-                        {opt.implications}
-                      </div>
                     </div>
                   );
                 })}
@@ -1192,7 +1161,7 @@ export function IncidentResponse({
                                   },
                                 }));
                               }}
-                              className={`px-2 py-1 font-mono text-[10px] uppercase tracking-wider border transition-colors ${
+                              className={`px-2 py-1 font-mono text-[11px] uppercase tracking-wider border transition-colors ${
                                 isSelected
                                   ? cat.color === "emerald"
                                     ? "border-emerald-500 bg-emerald-500/20 text-emerald-300 font-bold"
@@ -1201,7 +1170,7 @@ export function IncidentResponse({
                                       : cat.color === "amber"
                                         ? "border-amber-500 bg-amber-500/20 text-amber-300 font-bold"
                                         : "border-red-500 bg-red-500/20 text-red-300 font-bold"
-                                  : "border-zinc-800 text-zinc-500 hover:text-zinc-300"
+                                  : "border-zinc-800 text-zinc-400 hover:text-zinc-300"
                               }`}
                             >
                               {cat.label}
@@ -1218,7 +1187,7 @@ export function IncidentResponse({
             {/* Rationale and Next Steps */}
             <div className="mt-6 grid gap-4 md:grid-cols-2 border-t border-border pt-5">
               <div>
-                <label className="block font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                   Decision Rationale & Legal/Forensic Justification{" "}
                   <span className="text-emerald-400">*</span>
                 </label>
@@ -1232,12 +1201,12 @@ export function IncidentResponse({
                   }
                   placeholder="Explain why declaring external breach is premature or what evidence sets the boundaries of certainty..."
                   rows={3}
-                  className="mt-1.5 w-full border border-border bg-black/50 p-2.5 font-mono text-xs text-foreground placeholder:text-zinc-600 focus:border-emerald-500 focus:outline-none"
+                  className="mt-1.5 w-full border border-border bg-black/50 p-2.5 font-mono text-xs text-foreground placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="block font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                <label className="block font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                   Highest-Priority Next Investigation Steps{" "}
                   <span className="text-emerald-400">*</span>
                 </label>
@@ -1251,7 +1220,7 @@ export function IncidentResponse({
                   }
                   placeholder="Specify external partner log requests, ISP netflow queries, or container memory artifact inspections..."
                   rows={3}
-                  className="mt-1.5 w-full border border-border bg-black/50 p-2.5 font-mono text-xs text-foreground placeholder:text-zinc-600 focus:border-emerald-500 focus:outline-none"
+                  className="mt-1.5 w-full border border-border bg-black/50 p-2.5 font-mono text-xs text-foreground placeholder:text-zinc-400 focus:border-emerald-500 focus:outline-none"
                 />
               </div>
             </div>
@@ -1288,7 +1257,16 @@ export function IncidentResponse({
       {/* ========================================================= */}
       {/* COMPLETION SCREEN: SCORE BREAKDOWN & CASE RESOLUTION */}
       {/* ========================================================= */}
-      {currentPhase === "completion" && (
+      {currentPhase === "completion" && done && (
+        <CaseClosedCard signedIn={Boolean(authToken)} onLeaderboard={onContinue} />
+      )}
+      {currentPhase === "completion" && done && !initialResponse && (
+        <p className="text-sm text-muted-foreground">
+          The full write-up of your stage 05 response isn&apos;t stored on this device, so it
+          isn&apos;t shown again here.
+        </p>
+      )}
+      {currentPhase === "completion" && (!done || initialResponse) && (
         <div className="space-y-6">
           {submissionMessage && (
             <div
@@ -1328,119 +1306,23 @@ export function IncidentResponse({
               </div>
             </div>
 
-            {/* Score Assessment Card */}
-            <div className="mt-6 border border-border bg-black/40 p-5 md:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <span className="font-mono text-[11px] uppercase tracking-widest text-emerald-400">
-                    INCIDENT RESPONSE SCORE BREAKDOWN
-                  </span>
-                  <div className="mt-1 flex items-baseline gap-3">
-                    <span className="font-mono text-3xl font-bold tracking-tight text-foreground">
-                      {scoreBreakdown.total}
-                    </span>
-                    <span className="font-mono text-sm text-muted-foreground">/ 100 PTS</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <span
-                    className={`border px-3 py-1 font-mono text-xs font-bold uppercase tracking-wider ${
-                      scoreBreakdown.total >= 85
-                        ? "border-emerald-500 bg-emerald-500/20 text-emerald-400"
-                        : scoreBreakdown.total >= 70
-                          ? "border-cyan-500 bg-cyan-500/20 text-cyan-400"
-                          : "border-amber-500 bg-amber-500/20 text-amber-400"
-                    }`}
-                  >
-                    {scoreBreakdown.total >= 85
-                      ? "EXEMPLARY FORENSIC RIGOR"
-                      : scoreBreakdown.total >= 70
-                        ? "DEFENSIBLE RESPONSE"
-                        : "DEFICIENT IN PARTS"}
-                  </span>
-                </div>
-              </div>
-
-              {/* Score Category Grid */}
-              <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
-                <div className="border border-border bg-card/60 p-3">
-                  <div className="font-mono text-[10px] uppercase text-muted-foreground">
-                    Containment
-                  </div>
-                  <div className="mt-1 font-mono text-lg font-bold text-emerald-400">
-                    {scoreBreakdown.containmentScore} / 20
-                  </div>
-                </div>
-                <div className="border border-border bg-card/60 p-3">
-                  <div className="font-mono text-[10px] uppercase text-muted-foreground">
-                    Preservation
-                  </div>
-                  <div className="mt-1 font-mono text-lg font-bold text-emerald-400">
-                    {scoreBreakdown.preservationScore} / 20
-                  </div>
-                </div>
-                <div className="border border-border bg-card/60 p-3">
-                  <div className="font-mono text-[10px] uppercase text-muted-foreground">
-                    Scope & Recovery
-                  </div>
-                  <div className="mt-1 font-mono text-lg font-bold text-emerald-400">
-                    {scoreBreakdown.scopeScore} / 20
-                  </div>
-                </div>
-                <div className="border border-border bg-card/60 p-3">
-                  <div className="font-mono text-[10px] uppercase text-muted-foreground">
-                    Decision Rigor
-                  </div>
-                  <div className="mt-1 font-mono text-lg font-bold text-emerald-400">
-                    {scoreBreakdown.decisionScore} / 20
-                  </div>
-                </div>
-                <div className="border border-border bg-card/60 p-3">
-                  <div className="font-mono text-[10px] uppercase text-muted-foreground">
-                    Report Quality
-                  </div>
-                  <div className="mt-1 font-mono text-lg font-bold text-emerald-400">
-                    {scoreBreakdown.reportScore} / 20
-                  </div>
-                </div>
-              </div>
-
-              {/* Specific feedback callouts */}
-              <div className="mt-4 space-y-1.5 border-t border-border/80 pt-4 font-mono text-xs">
-                {scoreBreakdown.hasDestructiveActions && (
-                  <div className="text-red-400">
-                    • Penalty applied: Destructive containment actions selected that cause evidence
-                    spoliation.
-                  </div>
-                )}
-                {scoreBreakdown.hasDisproportionateShutdown && (
-                  <div className="text-amber-400">
-                    • Penalty applied: Company-wide export shutdown was disproportionate to the
-                    isolated configuration issue.
-                  </div>
-                )}
-                {scoreBreakdown.hasUnsafeRecovery && (
-                  <div className="text-red-400">
-                    • Penalty applied: Re-enabling cron jobs unverified risks repeating exposure.
-                  </div>
-                )}
-                {scoreBreakdown.declaredPrematureBreach && (
-                  <div className="text-amber-400">
-                    • Deducted points: Declaring confirmed external breach contradicts evidence
-                    showing external transmission is unproven.
-                  </div>
-                )}
-                {!scoreBreakdown.hasDestructiveActions &&
-                  !scoreBreakdown.hasDisproportionateShutdown &&
-                  !scoreBreakdown.declaredPrematureBreach && (
-                    <div className="text-emerald-400">
-                      ✓ Strong forensic discipline: Avoided destructive actions, respected
-                      evidentiary boundaries, and properly prioritized non-destructive containment.
-                    </div>
-                  )}
-              </div>
-            </div>
+            {result ? (
+              <StageResultPanel
+                stageNumber={5}
+                result={result}
+                areas={[
+                  { key: "containmentScore", label: "Containment", max: 20 },
+                  { key: "preservationScore", label: "Preservation", max: 20 },
+                  { key: "scopeScore", label: "Scope & Recovery", max: 20 },
+                  { key: "decisionScore", label: "Decision", max: 20 },
+                  { key: "reportScore", label: "Report Quality", max: 20 },
+                ]}
+              />
+            ) : (
+              <p className="mt-6 font-mono text-xs text-muted-foreground">
+                Stage 05 is complete. Your score is recorded with your progress.
+              </p>
+            )}
 
             {/* Evidence-Based Case Conclusions */}
             <div className="mt-6 space-y-4">
@@ -1479,8 +1361,8 @@ export function IncidentResponse({
                     </li>
                     <li>
                       <strong className="text-foreground">Cryptographic Match:</strong> Acquired
-                      evidence artifact <code>EVD-RAW-001</code> SHA-256 strictly matches the staged
-                      vault package.
+                      evidence image <code>ART-ACQ-301</code> has the same SHA-256 as the package
+                      staged by the worker, confirmed independently by <code>ART-VER-307</code>.
                     </li>
                     <li>
                       <strong className="text-foreground">Working Copy Variance:</strong> Binary
@@ -1496,18 +1378,19 @@ export function IncidentResponse({
                   </h4>
                   <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
                     <li>
-                      <strong className="text-foreground">External Exfiltration:</strong> Perimeter
-                      NetFlow (NET-10) and egress proxy logs recorded zero outbound transmission of
-                      archive PKG-8842.
+                      <strong className="text-foreground">External Exfiltration:</strong>{" "}
+                      Unconfirmed. The supplied egress extract (NET-10) shows no matching transfer,
+                      but the perimeter capture is sampled (ART-EGR-309), so delivery is neither
+                      proven nor ruled out.
                     </li>
                     <li>
-                      <strong className="text-foreground">Third-Party Receipt:</strong> Partner SFTP
-                      confirmation logs have not recorded delivery of Glasshouse files.
+                      <strong className="text-foreground">Third-Party Receipt:</strong> The partner
+                      inquiry (ART-RES-313) is still pending, so receipt of the package is unknown.
                     </li>
                     <li>
-                      <strong className="text-foreground">Insider Malice Unproven:</strong>{" "}
-                      Technical and witness records show Elena Rostova and Mira Vance did not
-                      intentionally exfiltrate corporate assets.
+                      <strong className="text-foreground">Insider Malice Unproven:</strong> No
+                      record establishes that Mira Vance or Elena Rostova intended to remove the
+                      roadmap. Intent remains an open question, not a finding.
                     </li>
                     <li>
                       <strong className="text-foreground">Governance Failure:</strong> The incident
@@ -1572,10 +1455,7 @@ export function IncidentResponse({
                 <ChevronLeft className="h-4 w-4" /> BACK TO DECISION
               </button>
 
-              <div className="flex items-center gap-2 font-mono text-xs font-bold text-emerald-400">
-                <CheckCircle2 className="h-5 w-5" />
-                CASE 07 INVESTIGATION & RESPONSE COMPLETE
-              </div>
+              <ContinueButton label="VIEW THE LEADERBOARD" onContinue={onContinue} />
             </div>
           </div>
         </div>

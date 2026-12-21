@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { getSupabaseClient, isSupabaseConfigured } from "../lib/supabase-client";
 import { Shield, Key, Mail, User, AlertCircle, CheckCircle2, LogOut, KeyRound } from "lucide-react";
 
@@ -28,6 +28,44 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
   const [loading, setLoading] = useState(false);
 
   const supabase = getSupabaseClient();
+  const ids = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // Move focus into the dialog when it opens and give it back when it closes.
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const first =
+      dialogRef.current?.querySelector<HTMLElement>("input") ??
+      dialogRef.current?.querySelector<HTMLElement>("button");
+    first?.focus();
+    return () => previous?.focus?.();
+  }, []);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+      // Keep Tab inside the dialog.
+      if (event.key === "Tab" && dialogRef.current) {
+        const focusable = Array.from(
+          dialogRef.current.querySelectorAll<HTMLElement>(
+            "input, button:not([disabled]), a[href], select, textarea",
+          ),
+        );
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (!first || !last) return;
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,9 +73,7 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
     setSuccess(null);
 
     if (!isSupabaseConfigured || !supabase) {
-      setError(
-        "Supabase credentials are not configured yet. Add VITE_SUPABASE_PUBLISHABLE_KEY (or VITE_SUPABASE_ANON_KEY) to your .env to enable cloud accounts.",
-      );
+      setError("Investigator accounts are not available on this site right now.");
       return;
     }
 
@@ -94,7 +130,7 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
     setSuccess(null);
 
     if (!isSupabaseConfigured || !supabase) {
-      setError("Supabase credentials are not configured yet.");
+      setError("Investigator accounts are not available on this site right now.");
       return;
     }
 
@@ -138,14 +174,23 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md border border-border bg-card p-6 shadow-2xl">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={`${ids}-title`}
+        className="w-full max-w-md border border-border bg-card p-6 shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-border pb-4">
           <div className="flex items-center gap-2">
             <Shield className="h-5 w-5 text-primary" />
-            <span className="font-mono text-sm font-bold tracking-widest">{getModalTitle()}</span>
+            <h2 id={`${ids}-title`} className="font-mono text-sm font-bold tracking-widest">
+              {getModalTitle()}
+            </h2>
           </div>
           <button
             onClick={onClose}
+            aria-label="Close"
             className="text-muted-foreground hover:text-foreground font-mono text-xs"
           >
             [ESC / CLOSE]
@@ -156,11 +201,11 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
           <div className="mt-4 border border-warning/40 bg-warning/5 p-3 text-xs text-warning">
             <div className="flex items-center gap-1.5 font-mono font-bold">
               <AlertCircle className="h-4 w-4 shrink-0" />
-              DATABASE CREDENTIALS PENDING
+              SIGN-IN UNAVAILABLE
             </div>
             <p className="mt-1 leading-relaxed text-[11px] text-muted-foreground">
-              Real Supabase keys are not yet configured in <code>.env</code>. The application is
-              running in <strong>Offline Investigator Mode</strong> with local score validation.
+              Investigator accounts are not available on this site right now. You can still play
+              every stage; your progress is kept on this device.
             </p>
           </div>
         )}
@@ -168,11 +213,11 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
         {user ? (
           <div className="mt-5 space-y-4 font-mono text-xs">
             <div className="border border-border bg-background p-3 space-y-2">
-              <div className="text-muted-foreground text-[10px] uppercase tracking-wider">
+              <div className="text-muted-foreground text-[11px] uppercase tracking-wider">
                 Active Investigator
               </div>
               <div className="text-foreground font-bold">{user.username || user.email}</div>
-              <div className="flex items-center gap-2 text-[10px]">
+              <div className="flex items-center gap-2 text-[11px]">
                 <span className="text-muted-foreground">ROLE:</span>
                 <span className="rounded bg-primary/10 border border-primary/30 px-1.5 py-0.5 text-primary uppercase">
                   {user.role || "participant"}
@@ -183,14 +228,20 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
             </div>
 
             {error && (
-              <div className="border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive flex items-center gap-2">
+              <div
+                role="alert"
+                className="border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive flex items-center gap-2"
+              >
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 <span>{error}</span>
               </div>
             )}
 
             {success && (
-              <div className="border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-400 flex items-center gap-2">
+              <div
+                role="status"
+                className="border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-400 flex items-center gap-2"
+              >
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 <span>{success}</span>
               </div>
@@ -201,7 +252,7 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
                 onSubmit={handleUpdatePassword}
                 className="space-y-3 border border-border bg-background p-3"
               >
-                <div className="text-[10px] uppercase tracking-wider text-muted-foreground font-bold">
+                <div className="text-[11px] uppercase tracking-wider text-muted-foreground font-bold">
                   Update Password
                 </div>
                 <div className="relative">
@@ -262,12 +313,16 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
           <form onSubmit={handleAuth} className="mt-5 space-y-4">
             {mode === "signup" && (
               <div className="space-y-1.5">
-                <label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                <label
+                  htmlFor={`${ids}-username`}
+                  className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground"
+                >
                   Investigator Call-sign / Username
                 </label>
                 <div className="relative">
                   <User className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                   <input
+                    id={`${ids}-username`}
                     type="text"
                     required
                     value={username}
@@ -280,15 +335,20 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
             )}
 
             <div className="space-y-1.5">
-              <label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+              <label
+                htmlFor={`${ids}-email`}
+                className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground"
+              >
                 Email Address
               </label>
               <div className="relative">
                 <Mail className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                 <input
+                  id={`${ids}-email`}
                   type="email"
                   required
                   value={email}
+                  autoComplete="email"
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="analyst@agency.internal"
                   className="w-full border border-border bg-background py-2 pl-9 pr-3 text-xs outline-none focus:border-primary"
@@ -299,7 +359,10 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
             {mode !== "forgot" && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <label className="font-mono text-[10px] uppercase tracking-wider text-muted-foreground">
+                  <label
+                    htmlFor={`${ids}-password`}
+                    className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground"
+                  >
                     Password
                   </label>
                   {mode === "signin" && (
@@ -310,7 +373,7 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
                         setError(null);
                         setSuccess(null);
                       }}
-                      className="font-mono text-[10px] text-muted-foreground hover:text-primary underline"
+                      className="font-mono text-[11px] text-muted-foreground hover:text-primary underline"
                     >
                       Forgot password?
                     </button>
@@ -319,11 +382,14 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
                 <div className="relative">
                   <Key className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                   <input
+                    id={`${ids}-password`}
                     type="password"
                     required
                     value={password}
+                    minLength={mode === "signup" ? 6 : undefined}
+                    autoComplete={mode === "signup" ? "new-password" : "current-password"}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••••••"
+                    placeholder={mode === "signup" ? "At least 6 characters" : "••••••••••••"}
                     className="w-full border border-border bg-background py-2 pl-9 pr-3 text-xs outline-none focus:border-primary"
                   />
                 </div>
@@ -337,14 +403,20 @@ export function AuthModal({ user, onAuthChange, onClose, initialMode = "signin" 
             )}
 
             {error && (
-              <div className="border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive flex items-center gap-2">
+              <div
+                role="alert"
+                className="border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive flex items-center gap-2"
+              >
                 <AlertCircle className="h-4 w-4 shrink-0" />
                 <span>{error}</span>
               </div>
             )}
 
             {success && (
-              <div className="border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-400 flex items-center gap-2">
+              <div
+                role="status"
+                className="border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs text-emerald-400 flex items-center gap-2"
+              >
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
                 <span>{success}</span>
               </div>
